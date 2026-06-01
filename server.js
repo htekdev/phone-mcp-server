@@ -120,10 +120,7 @@ function err(message) {
 // Each tool maps to one or more Termux:API commands.
 // ---------------------------------------------------------------------------
 
-const server = new McpServer({
-  name: "phone-mcp",
-  version: "1.0.0",
-});
+function registerTools(server) {
 
 // ---- 1. Send SMS ----
 
@@ -458,6 +455,17 @@ server.tool(
     }
   }
 );
+}
+
+function createMcpServer() {
+  const server = new McpServer({
+    name: "phone-mcp",
+    version: "1.0.0",
+  });
+
+  registerTools(server);
+  return server;
+}
 
 // ---------------------------------------------------------------------------
 // HTTP Transport — Express server with Streamable HTTP
@@ -466,8 +474,8 @@ server.tool(
 const app = express();
 app.use(express.json());
 
-/** Track active MCP transports by session ID */
-const transports = new Map();
+/** Track active MCP sessions by session ID */
+const sessions = new Map();
 
 // Health check endpoint
 app.get("/health", (_req, res) => {
@@ -486,21 +494,22 @@ app.post("/mcp", async (req, res) => {
     const sessionId = req.headers["mcp-session-id"];
     let transport;
 
-    if (sessionId && transports.has(sessionId)) {
-      transport = transports.get(sessionId);
+    if (sessionId && sessions.has(sessionId)) {
+      transport = sessions.get(sessionId).transport;
     } else {
+      const server = createMcpServer();
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
-          transports.set(id, transport);
+          sessions.set(id, { transport, server });
           debug(`Session initialized: ${id}`);
         },
       });
 
       transport.onclose = () => {
-        const sid = [...transports.entries()].find(([, t]) => t === transport)?.[0];
+        const sid = [...sessions.entries()].find(([, session]) => session.transport === transport)?.[0];
         if (sid) {
-          transports.delete(sid);
+          sessions.delete(sid);
           debug(`Session closed: ${sid}`);
         }
       };
@@ -520,21 +529,21 @@ app.post("/mcp", async (req, res) => {
 // MCP Streamable HTTP — GET (SSE streaming)
 app.get("/mcp", async (req, res) => {
   const sessionId = req.headers["mcp-session-id"];
-  if (!sessionId || !transports.has(sessionId)) {
+  if (!sessionId || !sessions.has(sessionId)) {
     res.status(400).json({ error: "Missing or invalid session ID" });
     return;
   }
-  const transport = transports.get(sessionId);
-  await transport.handleRequest(req, res);
+  const session = sessions.get(sessionId);
+  await session.transport.handleRequest(req, res);
 });
 
 // MCP Streamable HTTP — DELETE (session cleanup)
 app.delete("/mcp", async (req, res) => {
   const sessionId = req.headers["mcp-session-id"];
-  if (sessionId && transports.has(sessionId)) {
-    const transport = transports.get(sessionId);
-    await transport.handleRequest(req, res);
-    transports.delete(sessionId);
+  if (sessionId && sessions.has(sessionId)) {
+    const session = sessions.get(sessionId);
+    await session.transport.handleRequest(req, res);
+    sessions.delete(sessionId);
   } else {
     res.status(404).json({ error: "Session not found" });
   }
@@ -585,8 +594,8 @@ app.listen(PORT, "0.0.0.0", () => {
 // Graceful shutdown
 process.on("SIGINT", () => {
   log("Shutting down...");
-  for (const transport of transports.values()) {
-    transport.close?.();
+  for (const session of sessions.values()) {
+    session.transport.close?.();
   }
   process.exit(0);
 });
