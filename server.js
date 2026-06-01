@@ -498,19 +498,20 @@ app.post("/mcp", async (req, res) => {
       transport = sessions.get(sessionId).transport;
     } else {
       const server = createMcpServer();
+      let initializedSessionId;
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
+          initializedSessionId = id;
           sessions.set(id, { transport, server });
           debug(`Session initialized: ${id}`);
         },
       });
 
       transport.onclose = () => {
-        const sid = [...sessions.entries()].find(([, session]) => session.transport === transport)?.[0];
-        if (sid) {
-          sessions.delete(sid);
-          debug(`Session closed: ${sid}`);
+        if (initializedSessionId) {
+          sessions.delete(initializedSessionId);
+          debug(`Session closed: ${initializedSessionId}`);
         }
       };
 
